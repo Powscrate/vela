@@ -166,17 +166,14 @@ jobs:
             exit 0
           fi
 
-          clean() { sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^//' | cut -c1-460; }
+          clean() { sed -e 's/\x1b\[[0-9;]*m//g'; }
 
-          echo "::error::MEM $(free -m | awk 'NR==2{print "total="$2"M avail="$7"M"}') DISK $(df -h / | awk 'NR==2{print $4" free"}')"
-
-          total=$(grep -c '' "$log")
-          echo "::error::log has $total lines"
-
-          # Last five lines, newest first, so the cap cannot hide the end.
-          tail -5 "$log" | clean | tac | nl -ba | while IFS= read -r line; do
-            echo "::error::TAIL $line"
-          done
+          # Gradle prints the reason under "What went wrong"; fold it into
+          # annotation-sized chunks so the cap cannot hide it.
+          grep -m1 -A 30 'What went wrong' "$log" | clean |
+            fold -w 430 -s | head -7 | nl -ba | while IFS= read -r line; do
+              echo "::error::ERR $line"
+            done
 
       # Collected into a flat directory so the upload path is unambiguous.
       - name: Collect and report APKs
