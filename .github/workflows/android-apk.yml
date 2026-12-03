@@ -1,0 +1,210 @@
+name: Android APK
+
+# Builds a sideloadable APK without needing an Expo account: the Android
+# project is generated from app.json with `expo prebuild` and compiled with
+# Gradle on the runner. The Expo template signs `release` with the debug
+# keystore, so no secrets are required to get an installable APK.
+#
+# To ship under your own signature, add a keystore and replace the signing
+# config in the generated project — see the note at the bottom of this file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Build type
+        type: choice
+        required: true
+        default: release
+        options:
+          - release
+          - debug
+      architectures:
+        description: CPU architectures to package
+        type: choice
+        required: true
+        default: arm64-v8a
+        options:
+          - arm64-v8a
+          - all
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+# A new push to the same ref supersedes a build still running.
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  # React Native 0.88 declares JavaVersion.VERSION_17.
+  JAVA_VERSION: '17'
+  VARIANT: ${{ github.event.inputs.variant || 'release' }}
+  ARCHITECTURES: ${{ github.event.inputs.architectures || 'arm64-v8a' }}
+
+jobs:
+  apk:
+    name: Build ${{ github.event.inputs.variant || 'release' }} APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Cheap, and it catches the class of failure that is easiest to hit:
+      # a dependency imported by the app but missing from package.json.
+      - name: Typecheck, lint and test
+        run: |
+          npm run typecheck
+          npx expo lint
+          npm test
+
+      - name: Generate the Android project
+        # --no-install: dependencies are already installed above, and this
+        # keeps prebuild from shelling out to npm again.
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          # Keyed on the lockfile alone: android/ is generated during the run,
+          # and the Gradle/AGP versions it pins come from the Expo SDK version
+          # recorded there.
+          key: gradle-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Size Gradle for the runner
+        # Appended after the template's own settings, and later properties win.
+        run: |
+          {
+            echo 'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m'
+            echo 'org.gradle.daemon=false'
+          } >> android/gradle.properties
+
+      - name: Resolve build task and architectures
+        id: plan
+        env:
+          VARIANT_INPUT: ${{ env.VARIANT }}
+          ARCHITECTURES_INPUT: ${{ env.ARCHITECTURES }}
+        run: |
+          set -euo pipefail
+
+          case "$VARIANT_INPUT" in
+            release) task=assembleRelease ;;
+            debug) task=assembleDebug ;;
+            *)
+              echo "::error::Unknown variant '$VARIANT_INPUT'"
+              exit 1
+              ;;
+          esac
+
+          # Whitelisted so the value can never reach Gradle verbatim.
+          case "$ARCHITECTURES_INPUT" in
+            all) archs=armeabi-v7a,arm64-v8a,x86,x86_64 ;;
+            arm64-v8a) archs=arm64-v8a ;;
+            *)
+              echo "::error::Unknown architectures '$ARCHITECTURES_INPUT'"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "task=$task"
+            echo "archs=$archs"
+            echo "slug=$ARCHITECTURES_INPUT"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Building $task for $archs"
+
+      # The react {} block in app/build.gradle shells out to `node` at
+      # configuration time and embeds the JS bundle, so node and node_modules
+      # must both be present here.
+      - name: Build APK
+        working-directory: android
+        run: >-
+          ./gradlew ${{ steps.plan.outputs.task }}
+          -PreactNativeArchitectures=${{ steps.plan.outputs.archs }}
+          --stacktrace
+
+      # Collected into a flat directory so the upload path is unambiguous.
+      - name: Collect and report APKs
+        env:
+          SLUG: ${{ steps.plan.outputs.slug }}
+        run: |
+          set -euo pipefail
+          mkdir -p apk-dist
+          version=$(node -p "require('./app.json').expo.version")
+          count=0
+
+          while IFS= read -r apk; do
+            dest="apk-dist/vela-${version}-${VARIANT}-${SLUG}.apk"
+            # Never let a second APK silently overwrite the first.
+            [ -e "$dest" ] && dest="apk-dist/vela-${version}-${VARIANT}-${SLUG}-${count}.apk"
+            cp "$apk" "$dest"
+            count=$((count + 1))
+          done < <(find android/app/build/outputs/apk -name '*.apk')
+
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Gradle finished but produced no APK"
+            exit 1
+          fi
+
+          {
+            echo "### ${count} APK(s)"
+            echo
+            echo '| File | Size |'
+            echo '| --- | --- |'
+            for out in apk-dist/*.apk; do
+              printf '| `%s` | %s |\n' "$out" "$(du -h "$out" | cut -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-android-${{ env.VARIANT }}-${{ github.sha }}
+          path: apk-dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+# ---------------------------------------------------------------------------
+# Signing with your own key
+#
+# The release APK above is signed with the Android debug keystore, which is
+# fine for installing on your own device but must not be used to publish.
+# To use your own key, generate one locally:
+#
+#   keytool -genkeypair -v -storetype PKCS12 \
+#     -keystore vela.keystore -alias vela -keyalg RSA -keysize 2048 -validity 10000
+#
+# Then store it and its passwords as repository secrets, decode it in this
+# workflow before the build step, and point the release signing config at it.
+# Keep the keystore out of git — losing it means you can no longer update the
+# app without an uninstall.
+# ---------------------------------------------------------------------------
