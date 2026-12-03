@@ -8,7 +8,6 @@ import {
 } from '@expo-google-fonts/manrope';
 import Constants from 'expo-constants';
 import { isRunningInExpoGo } from 'expo';
-import * as Linking from 'expo-linking';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -18,6 +17,7 @@ import {
   Alert,
   AppState,
   Appearance,
+  Linking,
   StyleSheet,
   View,
   type AppStateStatus,
