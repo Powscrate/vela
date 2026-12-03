@@ -30,6 +30,7 @@ on:
   push:
     branches:
       - main
+      - arena/624128da-vela
     tags:
       - 'v*'
 
