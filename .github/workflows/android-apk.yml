@@ -159,18 +159,22 @@ jobs:
       - name: Surface the failure
         if: failure()
         run: |
-          emit() { while IFS= read -r line; do echo "::error::${line}"; done; }
+          emit() { while IFS= read -r line; do echo "::error::$line"; done; }
 
-          echo "ANDROID_HOME=${ANDROID_HOME:-unset}" | emit
-          ls "${ANDROID_HOME:-/nonexistent}/platforms" 2>/dev/null | emit
-          java -version 2>&1 | head -1 | emit
+          command -v java | emit || echo "::error::java not on PATH" | emit
+          java -version 2>&1 | head -2 | emit || true
+          ls -l android/gradlew | emit || true
 
           log="$RUNNER_TEMP/gradle.log"
-          [ -f "$log" ] || { echo "::error::Gradle wrote no log" | emit; exit 0; }
+          if [ ! -f "$log" ]; then
+            echo "::error::Gradle wrote no log at $log" | emit
+            exit 0
+          fi
 
-          grep -m1 -A 40 'What went wrong' "$log" | emit || true
-          grep -m1 -A 8 'FAILURE: Build failed with an exception' "$log" | emit || true
-          grep -m1 -A 6 'Could not resolve\|Could not find\|Unsupported class file\|requires Java' "$log" | emit || true
+          echo "::error::log is $(wc -l < "$log") lines" | emit
+          head -40 "$log" | emit || true
+          echo '::error::--- tail ---' | emit
+          tail -60 "$log" | emit || true
 
       # Collected into a flat directory so the upload path is unambiguous.
       - name: Collect and report APKs
