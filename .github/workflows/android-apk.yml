@@ -103,58 +103,17 @@ jobs:
       - name: Size Gradle for the runner
         # Appended after the template's own settings, and later properties win.
         run: |
+          # The generated file does not end in a newline, so appending blindly
+          # would glue onto its last property. That property holds a JSON array
+          # which Expo parses at build time, and corrupting it fails the build
+          # inside a node process whose error Gradle swallows.
+          if [ -n "$(tail -c 1 android/gradle.properties)" ]; then
+            echo >> android/gradle.properties
+          fi
           {
             echo 'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m'
             echo 'org.gradle.daemon=false'
           } >> android/gradle.properties
-
-      # Prints what :expo:generateInlineModules is actually configured with, and
-      # runs the same command through Gradle's own exec, which is the one thing
-      # the plain shell probe could not reproduce.
-      - name: Probe inline modules through Gradle
-        working-directory: android
-        run: |
-          cat > "$RUNNER_TEMP/probe.gradle" <<'GRADLE'
-          gradle.rootProject { rp ->
-            rp.tasks.register('dumpInlineArgs') {
-              doLast {
-                rp.allprojects.each { p ->
-                  p.tasks.matching { it.name == 'generateInlineModules' }.each { t ->
-                    try {
-                      println "REALARGS cwd=" + t.nodeWorkingDir.get().asFile +
-                        " mirror=" + t.mirrorDirectory.get().asFile +
-                        " out=" + t.outputDirectory.get().asFile +
-                        " watched=[" + t.watchedDirectoriesSerialized.get() + "]"
-                    } catch (Exception e) {
-                      println "REALARGS_ERR " + e
-                    }
-                  }
-                }
-              }
-            }
-            rp.tasks.register('probeInline', Exec) {
-              ignoreExitValue = true
-              workingDir = rp.projectDir
-              commandLine 'node', '--no-warnings', '--eval',
-                "require('expo/bin/autolinking')",
-                'expo-modules-autolinking', 'mirror-kotlin-inline-modules',
-                '--kotlin-files-mirror-directory',
-                new File(rp.rootDir, '../node_modules/expo/android/src/main/java/inline/modules').absolutePath,
-                '--inline-modules-list-directory',
-                new File(rp.rootDir, '../node_modules/expo/android/build/inline/modules').absolutePath,
-                '--watched-directories-serialized', '[]'
-            }
-          }
-          GRADLE
-          ./gradlew -I "$RUNNER_TEMP/probe.gradle" dumpInlineArgs probeInline \
-            --stacktrace 2>&1 | tee "$RUNNER_TEMP/probe.log"
-          grep -m1 -A 3 'REALARGS' "$RUNNER_TEMP/probe.log" |
-            fold -w 430 -s | head -4 | nl -ba |
-            while IFS= read -r line; do echo "::error::ARGS $line"; done
-          grep -m1 -B 2 -A 12 'Error:\|error:\|ENOENT\|EEXIST\|EPERM\|at ' \
-            "$RUNNER_TEMP/probe.log" | tail -14 |
-            fold -w 430 -s | head -4 | nl -ba |
-            while IFS= read -r line; do echo "::error::NODEERR $line"; done
 
       - name: Resolve build task and architectures
         id: plan
@@ -197,30 +156,19 @@ jobs:
       - name: Build APK
         working-directory: android
         run: |
+          set -euo pipefail
           ./gradlew ${{ steps.plan.outputs.task }} \
             -PreactNativeArchitectures=${{ steps.plan.outputs.archs }} \
             --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"
-          exit "${PIPESTATUS[0]}"
 
-      # Keeps the useful part of a failure on the run page instead of buried
-      # in a log you have to download. GitHub keeps only a handful of
-      # annotations, so this spends them on the last lines Gradle printed.
+      # Puts the reason a build failed on the run page instead of leaving it in
+      # a log you have to download.
       - name: Surface the failure
         if: failure()
         run: |
-          log="$RUNNER_TEMP/gradle.log"
-          if [ ! -f "$log" ]; then
-            echo "::error::Gradle wrote no log at $log"
-            exit 0
-          fi
-
-          clean() { sed -e 's/\x1b\[[0-9;]*m//g'; }
-
-          # Gradle prints the reason under "What went wrong"; fold it into
-          # annotation-sized chunks so the cap cannot hide it.
-          grep -m1 -A 30 'What went wrong' "$log" | clean |
-            fold -w 430 -s | head -7 | nl -ba | while IFS= read -r line; do
-              echo "::error::ERR $line"
+          grep -m1 -A 10 'What went wrong' "$RUNNER_TEMP/gradle.log" 2>/dev/null |
+            while IFS= read -r line; do
+              echo "::warning::$line"
             done
 
       # Collected into a flat directory so the upload path is unambiguous.
