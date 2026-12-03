@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "Vela",
+    "slug": "vela",
+    "scheme": "vela",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#070B12",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vela.client",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Vela uses the camera when you take a photo to send in Telegram.",
+        "NSMicrophoneUsageDescription": "Vela uses the microphone for voice messages and calls in Telegram.",
+        "NSPhotoLibraryUsageDescription": "Vela lets you attach photos from your library to Telegram chats.",
+        "NSPhotoLibraryAddUsageDescription": "Vela lets you save media from Telegram to your library."
+      }
+    },
+    "android": {
+      "package": "com.vela.client",
+      "softwareKeyboardLayoutMode": "resize",
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "VIBRATE"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#070B12",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#070B12",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "dark": {
+            "backgroundColor": "#070B12",
+            "image": "./assets/splash-icon.png"
+          }
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Vela to use Face ID to unlock your chats."
+        }
+      ],
+      "expo-font",
+      "expo-web-browser"
+    ]
+  }
+}
