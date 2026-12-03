@@ -30,6 +30,9 @@ on:
   push:
     branches:
       - main
+      # The working branch, so an APK can be produced before this workflow has
+      # landed on the default branch — GitHub only offers manual runs for
+      # workflows it already knows about. Drop it once main is enough.
       - arena/624128da-vela
     tags:
       - 'v*'
