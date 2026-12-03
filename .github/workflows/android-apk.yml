@@ -155,26 +155,28 @@ jobs:
           exit "${PIPESTATUS[0]}"
 
       # Keeps the useful part of a failure on the run page instead of buried
-      # in a log you have to download.
+      # in a log you have to download. One annotation, newlines percent-encoded,
+      # because GitHub drops all but the first of many.
       - name: Surface the failure
         if: failure()
         run: |
-          emit() { while IFS= read -r line; do echo "::error::$line"; done; }
-
-          command -v java | emit || echo "::error::java not on PATH" | emit
-          java -version 2>&1 | head -2 | emit || true
-          ls -l android/gradlew | emit || true
-
           log="$RUNNER_TEMP/gradle.log"
           if [ ! -f "$log" ]; then
-            echo "::error::Gradle wrote no log at $log" | emit
+            echo "::error::Gradle wrote no log at $log"
             exit 0
           fi
 
-          echo "::error::log is $(wc -l < "$log") lines" | emit
-          head -40 "$log" | emit || true
-          echo '::error::--- tail ---' | emit
-          tail -60 "$log" | emit || true
+          {
+            printf 'ANDROID_HOME=%s\n' "${ANDROID_HOME:-unset}"
+            printf 'lines=%s\n' "$(wc -l < "$log")"
+            printf -- '--- head ---\n'
+            head -25 "$log"
+            printf -- '--- tail ---\n'
+            tail -70 "$log"
+          } | sed -e 's/\r//g' -e 's/$/%0A/' | tr -d '\n' | {
+            IFS= read -r blob
+            echo "::error::GRADLE LOG: $blob"
+          }
 
       # Collected into a flat directory so the upload path is unambiguous.
       - name: Collect and report APKs
