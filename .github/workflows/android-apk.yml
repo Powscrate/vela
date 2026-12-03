@@ -155,8 +155,8 @@ jobs:
           exit "${PIPESTATUS[0]}"
 
       # Keeps the useful part of a failure on the run page instead of buried
-      # in a log you have to download. One annotation, newlines percent-encoded,
-      # because GitHub drops all but the first of many.
+      # in a log you have to download. GitHub keeps only a handful of
+      # annotations, so this spends them on the last lines Gradle printed.
       - name: Surface the failure
         if: failure()
         run: |
@@ -166,17 +166,17 @@ jobs:
             exit 0
           fi
 
-          {
-            printf 'ANDROID_HOME=%s\n' "${ANDROID_HOME:-unset}"
-            printf 'lines=%s\n' "$(wc -l < "$log")"
-            printf -- '--- head ---\n'
-            head -25 "$log"
-            printf -- '--- tail ---\n'
-            tail -70 "$log"
-          } | sed -e 's/\r//g' -e 's/$/%0A/' | tr -d '\n' | {
-            IFS= read -r blob
-            echo "::error::GRADLE LOG: $blob"
-          }
+          clean() { sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^//' | cut -c1-460; }
+
+          echo "::error::MEM $(free -m | awk 'NR==2{print "total="$2"M avail="$7"M"}') DISK $(df -h / | awk 'NR==2{print $4" free"}')"
+
+          total=$(grep -c '' "$log")
+          echo "::error::log has $total lines"
+
+          # Last five lines, newest first, so the cap cannot hide the end.
+          tail -5 "$log" | clean | tac | nl -ba | while IFS= read -r line; do
+            echo "::error::TAIL $line"
+          done
 
       # Collected into a flat directory so the upload path is unambiguous.
       - name: Collect and report APKs
