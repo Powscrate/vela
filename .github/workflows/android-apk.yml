@@ -108,6 +108,25 @@ jobs:
             echo 'org.gradle.daemon=false'
           } >> android/gradle.properties
 
+      # Reproduces the node invocation that :expo:generateInlineModules makes,
+      # whose stderr Gradle swallows.
+      - name: Probe inline-module generation
+        working-directory: android
+        run: |
+          set +e
+          out=$(node --no-warnings --eval "require('expo/bin/autolinking')" \
+            expo-modules-autolinking mirror-kotlin-inline-modules \
+            --kotlin-files-mirror-directory "$PWD/app/src/main/java/inline/modules" \
+            --inline-modules-list-directory "$PWD/app/build/probe/inlineModules" \
+            --watched-directories-serialized '[]' 2>&1)
+          status=$?
+          set -e
+          echo "probe exit=$status node=$(node -v)"
+          if [ "$status" -ne 0 ]; then
+            printf '%s\n' "$out" | tail -6 | nl -ba |
+              while IFS= read -r line; do echo "::error::PROBE $line"; done
+          fi
+
       - name: Resolve build task and architectures
         id: plan
         env:
