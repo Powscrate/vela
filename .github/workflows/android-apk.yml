@@ -108,24 +108,53 @@ jobs:
             echo 'org.gradle.daemon=false'
           } >> android/gradle.properties
 
-      # Reproduces the node invocation that :expo:generateInlineModules makes,
-      # whose stderr Gradle swallows.
-      - name: Probe inline-module generation
+      # Prints what :expo:generateInlineModules is actually configured with, and
+      # runs the same command through Gradle's own exec, which is the one thing
+      # the plain shell probe could not reproduce.
+      - name: Probe inline modules through Gradle
         working-directory: android
         run: |
-          set +e
-          out=$(node --no-warnings --eval "require('expo/bin/autolinking')" \
-            expo-modules-autolinking mirror-kotlin-inline-modules \
-            --kotlin-files-mirror-directory "$PWD/app/src/main/java/inline/modules" \
-            --inline-modules-list-directory "$PWD/app/build/probe/inlineModules" \
-            --watched-directories-serialized '[]' 2>&1)
-          status=$?
-          set -e
-          echo "probe exit=$status node=$(node -v)"
-          if [ "$status" -ne 0 ]; then
-            printf '%s\n' "$out" | tail -6 | nl -ba |
-              while IFS= read -r line; do echo "::error::PROBE $line"; done
-          fi
+          cat > "$RUNNER_TEMP/probe.gradle" <<'GRADLE'
+          gradle.rootProject { rp ->
+            rp.tasks.register('dumpInlineArgs') {
+              doLast {
+                rp.allprojects.each { p ->
+                  p.tasks.matching { it.name == 'generateInlineModules' }.each { t ->
+                    try {
+                      println "REALARGS cwd=" + t.nodeWorkingDir.get().asFile +
+                        " mirror=" + t.mirrorDirectory.get().asFile +
+                        " out=" + t.outputDirectory.get().asFile +
+                        " watched=[" + t.watchedDirectoriesSerialized.get() + "]"
+                    } catch (Exception e) {
+                      println "REALARGS_ERR " + e
+                    }
+                  }
+                }
+              }
+            }
+            rp.tasks.register('probeInline', Exec) {
+              ignoreExitValue = true
+              workingDir = rp.projectDir
+              commandLine 'node', '--no-warnings', '--eval',
+                "require('expo/bin/autolinking')",
+                'expo-modules-autolinking', 'mirror-kotlin-inline-modules',
+                '--kotlin-files-mirror-directory',
+                new File(rp.rootDir, '../node_modules/expo/android/src/main/java/inline/modules').absolutePath,
+                '--inline-modules-list-directory',
+                new File(rp.rootDir, '../node_modules/expo/android/build/inline/modules').absolutePath,
+                '--watched-directories-serialized', '[]'
+            }
+          }
+          GRADLE
+          ./gradlew -I "$RUNNER_TEMP/probe.gradle" dumpInlineArgs probeInline \
+            --stacktrace 2>&1 | tee "$RUNNER_TEMP/probe.log"
+          grep -m1 -A 3 'REALARGS' "$RUNNER_TEMP/probe.log" |
+            fold -w 430 -s | head -4 | nl -ba |
+            while IFS= read -r line; do echo "::error::ARGS $line"; done
+          grep -m1 -B 2 -A 12 'Error:\|error:\|ENOENT\|EEXIST\|EPERM\|at ' \
+            "$RUNNER_TEMP/probe.log" | tail -14 |
+            fold -w 430 -s | head -4 | nl -ba |
+            while IFS= read -r line; do echo "::error::NODEERR $line"; done
 
       - name: Resolve build task and architectures
         id: plan
