@@ -1,7 +1,6 @@
 // Generated from Telegram Web's own theme variables.
 // Structural colours only: accents and outgoing-message colours are applied by
 // webTheme.ts so Vela can control them independently.
-/* eslint-disable */
 
 export const K_LIGHT: Record<string, string> = {
   "--background-color": "#f4f4f5",

@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { useScaledStyles } from '../lib/a11y';
 import { LogoMark } from '../components/Logo';
 import {
   Group,
@@ -52,6 +53,7 @@ export function AboutSheet({
   onOpenUrl,
   version,
 }: Props) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <Sheet visible={visible} onClose={onClose} palette={palette}>
       <View style={styles.header}>
@@ -180,7 +182,7 @@ export function AboutSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',

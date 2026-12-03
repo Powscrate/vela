@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useScaledStyles } from '../lib/a11y';
 import { AuroraBackdrop } from '../components/AuroraBackdrop';
 import { LogoMark, Wordmark } from '../components/Logo';
 import { GradientButton, type IoniconName } from '../components/UI';
@@ -37,6 +38,7 @@ const FEATURES: { icon: IoniconName; title: string; copy: string }[] = [
 
 type Props = {
   palette: Palette;
+  reducedMotion: boolean;
   onContinue: () => void;
   onAbout: () => void;
   onOpenUrl: (url: string) => void;
@@ -44,10 +46,12 @@ type Props = {
 
 export function WelcomeScreen({
   palette,
+  reducedMotion,
   onContinue,
   onAbout,
   onOpenUrl,
 }: Props) {
+  const styles = useScaledStyles(baseStyles);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const headlineSize = Math.min(47, Math.max(33, width * 0.122));
@@ -58,6 +62,15 @@ export function WelcomeScreen({
   const [footerRise] = useState(() => new Animated.Value(22));
 
   useEffect(() => {
+    // With reduced motion the content simply appears.
+    if (reducedMotion) {
+      heroOpacity.setValue(1);
+      heroRise.setValue(0);
+      footerOpacity.setValue(1);
+      footerRise.setValue(0);
+      return;
+    }
+
     Animated.stagger(110, [
       Animated.parallel([
         Animated.timing(heroOpacity, {
@@ -88,7 +101,13 @@ export function WelcomeScreen({
         }),
       ]),
     ]).start();
-  }, [heroOpacity, heroRise, footerOpacity, footerRise]);
+  }, [
+    heroOpacity,
+    heroRise,
+    footerOpacity,
+    footerRise,
+    reducedMotion,
+  ]);
 
   return (
     <View style={[styles.root, { backgroundColor: palette.bg }]}>
@@ -274,7 +293,7 @@ export function WelcomeScreen({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   root: {
     flex: 1,
   },

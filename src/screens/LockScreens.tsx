@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useScaledStyles } from '../lib/a11y';
 import { AuroraBackdrop } from '../components/AuroraBackdrop';
 import { LogoMark, Wordmark } from '../components/Logo';
 import { GradientButton, TextButton } from '../components/UI';
@@ -15,6 +16,7 @@ type LockProps = {
 };
 
 export function LockOverlay({ visible, palette, onAuthenticate }: LockProps) {
+  const styles = useScaledStyles(baseStyles);
   const insets = useSafeAreaInsets();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -117,6 +119,7 @@ export function LockOverlay({ visible, palette, onAuthenticate }: LockProps) {
 }
 
 export function PrivacyCover({ palette }: { palette: Palette }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <View style={[styles.privacyRoot, { backgroundColor: palette.bg }]}>
       <LogoMark size={54} radius={16} />
@@ -124,7 +127,7 @@ export function PrivacyCover({ palette }: { palette: Palette }) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   lockRoot: {
     position: 'absolute',
     top: 0,

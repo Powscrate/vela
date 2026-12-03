@@ -8,25 +8,37 @@ import {
 } from '@expo-google-fonts/manrope';
 import Constants from 'expo-constants';
 import { isRunningInExpoGo } from 'expo';
+import * as Linking from 'expo-linking';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   AppState,
   Appearance,
-  Linking,
   StyleSheet,
   View,
   type AppStateStatus,
 } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import {
+  TextScaleProvider,
+  useReducedMotion,
+  useTextScaleFactor,
+} from './src/lib/a11y';
+import {
+  clearEntries,
+  getEntries,
+  logError,
+  subscribe,
+} from './src/lib/diagnostics';
 import { hapticSuccess, hapticWarning } from './src/lib/haptics';
-import { webClientUrl } from './src/lib/telegram';
+import { telegramLinkToWebUrl, webClientUrl } from './src/lib/telegram';
 import { AboutSheet } from './src/screens/AboutSheet';
+import { DiagnosticsSheet } from './src/screens/DiagnosticsSheet';
 import { LockOverlay, PrivacyCover } from './src/screens/LockScreens';
 import { SettingsSheet } from './src/screens/SettingsSheet';
 import { WebScreen, type WebScreenHandle } from './src/screens/WebScreen';
@@ -34,6 +46,7 @@ import { WelcomeScreen } from './src/screens/WelcomeScreen';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
+  lockDelayMs,
   saveSettings,
   type Settings,
 } from './src/settings';
@@ -42,7 +55,11 @@ import { usePalette } from './src/theme';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 // Expo Go cannot change splash options; the default fade is used there.
 if (!isRunningInExpoGo()) {
-  SplashScreen.setOptions({ duration: 350, fade: true });
+  try {
+    SplashScreen.setOptions({ duration: 350, fade: true });
+  } catch (error) {
+    logError('splash', error);
+  }
 }
 
 const VERSION = Constants.expoConfig?.version ?? '1.0.0';
@@ -64,14 +81,26 @@ function Vela() {
   const [hidden, setHidden] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  /** A deep link waiting for the web view to exist. */
+  const [initialUrl, setInitialUrl] = useState<string | undefined>(undefined);
 
-  const palette = usePalette(settings.theme);
+  const palette = usePalette(settings.theme, settings.accent);
+  const textScale = useTextScaleFactor(settings);
+  const reducedMotion = useReducedMotion(settings);
   const webRef = useRef<WebScreenHandle>(null);
+  const settingsRef = useRef<Settings>(settings);
+  const onboardedRef = useRef(false);
   const appState = useRef<AppStateStatus>(
     (AppState.currentState ?? 'active') as AppStateStatus,
   );
   const backgroundedAt = useRef<number | null>(null);
   const initialLockApplied = useRef(false);
+
+  settingsRef.current = settings;
+  onboardedRef.current = settings.onboarded;
+
+  const entries = useSyncExternalStore(subscribe, getEntries, getEntries);
 
   const [fontsLoaded, fontError] = useFonts({
     Manrope_400Regular,
@@ -85,18 +114,23 @@ function Vela() {
 
   useEffect(() => {
     let mounted = true;
-    loadSettings().then((loaded) => {
-      if (!mounted) return;
-      setSettings(loaded);
-      setSettingsLoaded(true);
-    });
+    loadSettings()
+      .then((loaded) => {
+        if (!mounted) return;
+        setSettings(loaded);
+        setSettingsLoaded(true);
+      })
+      .catch((error) => {
+        logError('settings', error);
+        if (mounted) setSettingsLoaded(true);
+      });
     return () => {
       mounted = false;
     };
   }, []);
 
   useEffect(() => {
-    if (ready) SplashScreen.hideAsync().catch(() => {});
+    if (ready) SplashScreen.hideAsync().catch((error) => logError('splash', error));
   }, [ready]);
 
   useEffect(() => {
@@ -104,8 +138,9 @@ function Vela() {
       Appearance.setColorScheme(
         settings.theme === 'system' ? 'auto' : settings.theme,
       );
-    } catch {
+    } catch (error) {
       // Expo Go on some platforms may not expose this; theming still works.
+      logError('appearance', error);
     }
   }, [settings.theme]);
 
@@ -118,8 +153,9 @@ function Vela() {
           LocalAuthentication.isEnrolledAsync(),
         ]);
         if (mounted) setBiometricsAvailable(hardware && enrolled);
-      } catch {
+      } catch (error) {
         if (mounted) setBiometricsAvailable(false);
+        logError('biometrics', error);
       } finally {
         if (mounted) setBiometricsChecked(true);
       }
@@ -132,7 +168,7 @@ function Vela() {
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettings((current) => {
       const next = { ...current, ...patch };
-      void saveSettings(next);
+      saveSettings(next).catch((error) => logError('settings', error));
       return next;
     });
   }, []);
@@ -160,6 +196,7 @@ function Vela() {
       const previous = appState.current;
       appState.current = next;
       const protect = settings.biometrics && biometricsAvailable;
+      const delay = lockDelayMs(settingsRef.current.lockDelay);
 
       if (next === 'inactive') {
         if (protect) setHidden(true);
@@ -173,6 +210,7 @@ function Vela() {
         }
         setSettingsOpen(false);
         setAboutOpen(false);
+        setDiagnosticsOpen(false);
         return;
       }
 
@@ -182,13 +220,59 @@ function Vela() {
           const away = backgroundedAt.current
             ? Date.now() - backgroundedAt.current
             : 0;
-          if (away > 20_000) setLocked(true);
+          if (delay >= 0 && away > delay) setLocked(true);
         }
         backgroundedAt.current = null;
       }
     });
     return () => subscription.remove();
   }, [settings.biometrics, biometricsAvailable]);
+
+  /* ---------------------------------------------------------------------- */
+  /* Deep links                                                             */
+  /* ---------------------------------------------------------------------- */
+
+  const openDeepLink = useCallback(
+    (raw: string) => {
+      const target = telegramLinkToWebUrl(raw, settingsRef.current.client);
+      if (!target) return;
+
+      // Already running: steer the live web view.
+      if (onboardedRef.current && webRef.current) {
+        webRef.current.navigateTo(target);
+        return;
+      }
+
+      // Still onboarding: hold the link and open it once Vela is up.
+      setInitialUrl(target);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    Linking.getInitialURL()
+      .then((url) => {
+        if (mounted && url) openDeepLink(url);
+      })
+      .catch((error) => logError('deeplink', error));
+
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      if (url) openDeepLink(url);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, [openDeepLink]);
+
+  // The web view has captured the link; stop re-applying it on later reloads.
+  useEffect(() => {
+    if (!settings.onboarded || !initialUrl) return;
+    const timer = setTimeout(() => setInitialUrl(undefined), 1200);
+    return () => clearTimeout(timer);
+  }, [settings.onboarded, initialUrl]);
 
   const authenticate = useCallback(async () => {
     if (!biometricsAvailable) {
@@ -209,7 +293,8 @@ function Vela() {
         return true;
       }
       return false;
-    } catch {
+    } catch (error) {
+      logError('biometrics', error);
       return false;
     }
   }, [biometricsAvailable]);
@@ -241,7 +326,8 @@ function Vela() {
         } else {
           hapticWarning();
         }
-      } catch {
+      } catch (error) {
+        logError('biometrics', error);
         hapticWarning();
       }
     },
@@ -252,7 +338,7 @@ function Vela() {
     async (url: string) => {
       if (!url) return;
       if (!/^https?:/i.test(url)) {
-        Linking.openURL(url).catch(() => {});
+        Linking.openURL(url).catch((error) => logError('links', error));
         return;
       }
       try {
@@ -263,8 +349,9 @@ function Vela() {
           showTitle: true,
           enableBarCollapsing: true,
         });
-      } catch {
-        Linking.openURL(url).catch(() => {});
+      } catch (error) {
+        logError('browser', error);
+        Linking.openURL(url).catch((cause) => logError('links', cause));
       }
     },
     [palette.accent, palette.bgElevated],
@@ -272,10 +359,11 @@ function Vela() {
 
   const openCurrentInBrowser = useCallback(() => {
     const url = webRef.current?.getUrl() || webClientUrl(settings.client);
-    Linking.openURL(url).catch(() => {});
+    Linking.openURL(url).catch((error) => logError('links', error));
   }, [settings.client]);
 
   const signOut = useCallback(() => {
+    clearEntries();
     webRef.current?.signOut();
     hapticSuccess();
   }, []);
@@ -290,42 +378,61 @@ function Vela() {
   }
 
   return (
-    <View style={[styles.root, { backgroundColor: palette.bg }]}>
-      <StatusBar style={palette.scheme === 'dark' ? 'light' : 'dark'} />
+    <TextScaleProvider factor={textScale}>
+      <View style={[styles.root, { backgroundColor: palette.bg }]}>
+        <StatusBar style={palette.scheme === 'dark' ? 'light' : 'dark'} />
 
-      {settings.onboarded ? (
-        <WebScreen
-          ref={webRef}
-          palette={palette}
-          settings={settings}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenUrl={openUrl}
-        />
-      ) : (
-        <WelcomeScreen
-          palette={palette}
-          onContinue={handleContinue}
-          onAbout={() => setAboutOpen(true)}
-          onOpenUrl={openUrl}
-        />
-      )}
-
-      {settings.onboarded ? (
-        <>
-          <SettingsSheet
-            visible={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
+        {settings.onboarded ? (
+          <WebScreen
+            ref={webRef}
             palette={palette}
             settings={settings}
-            biometricsAvailable={biometricsAvailable}
-            onChange={updateSettings}
-            onToggleBiometrics={toggleBiometrics}
-            onReload={() => webRef.current?.reload()}
-            onOpenBrowser={openCurrentInBrowser}
-            onSignOut={signOut}
-            onOpenAbout={() => setAboutOpen(true)}
-            version={VERSION}
+            initialUrl={initialUrl}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenUrl={openUrl}
           />
+        ) : (
+          <WelcomeScreen
+            palette={palette}
+            reducedMotion={reducedMotion}
+            onContinue={handleContinue}
+            onAbout={() => setAboutOpen(true)}
+            onOpenUrl={openUrl}
+          />
+        )}
+
+        {settings.onboarded ? (
+          <>
+            <SettingsSheet
+              visible={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              palette={palette}
+              settings={settings}
+              biometricsAvailable={biometricsAvailable}
+              diagnosticsCount={entries.length}
+              onChange={updateSettings}
+              onToggleBiometrics={toggleBiometrics}
+              onReload={() => webRef.current?.reload()}
+              onOpenBrowser={openCurrentInBrowser}
+              onSignOut={signOut}
+              onOpenAbout={() => setAboutOpen(true)}
+              onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+              version={VERSION}
+            />
+            <AboutSheet
+              visible={aboutOpen}
+              onClose={() => setAboutOpen(false)}
+              palette={palette}
+              onOpenUrl={openUrl}
+              version={VERSION}
+            />
+            <DiagnosticsSheet
+              visible={diagnosticsOpen}
+              onClose={() => setDiagnosticsOpen(false)}
+              palette={palette}
+            />
+          </>
+        ) : (
           <AboutSheet
             visible={aboutOpen}
             onClose={() => setAboutOpen(false)}
@@ -333,27 +440,19 @@ function Vela() {
             onOpenUrl={openUrl}
             version={VERSION}
           />
-        </>
-      ) : (
-        <AboutSheet
-          visible={aboutOpen}
-          onClose={() => setAboutOpen(false)}
-          palette={palette}
-          onOpenUrl={openUrl}
-          version={VERSION}
-        />
-      )}
+        )}
 
-      {settings.onboarded ? (
-        <LockOverlay
-          visible={locked}
-          palette={palette}
-          onAuthenticate={authenticate}
-        />
-      ) : null}
+        {settings.onboarded ? (
+          <LockOverlay
+            visible={locked}
+            palette={palette}
+            onAuthenticate={authenticate}
+          />
+        ) : null}
 
-      {hidden && !locked ? <PrivacyCover palette={palette} /> : null}
-    </View>
+        {hidden && !locked ? <PrivacyCover palette={palette} /> : null}
+      </View>
+    </TextScaleProvider>
   );
 }
 
@@ -366,3 +465,4 @@ const styles = StyleSheet.create({
     backgroundColor: '#070B12',
   },
 });
+

@@ -48,8 +48,142 @@ export function classifyUrl(raw: string): NavigationKind {
   return isInternal ? 'internal' : 'external';
 }
 
-export function webClientUrl(client: WebClient): string {
+/**
+ * The URL the WebView opens. A user-set start page wins over the client home,
+ * which is how folders and bookmarked chats are pinned to a specific client.
+ */
+export function webClientUrl(client: WebClient, startUrl = ''): string {
+  const custom = startUrl.trim();
+  if (custom) return custom;
   return WEB_CLIENTS[client].url;
+}
+
+/** Strips the trailing slash so hash routes can be appended. */
+function clientBase(client: WebClient): string {
+  return WEB_CLIENTS[client].url.replace(/\/+$/, '');
+}
+
+/**
+ * Hosts that carry a shareable link to a chat. `telegram.org` is deliberately
+ * absent: it serves the blog and documentation, not chats, so turning it into a
+ * hash route would send people to a nonsense page.
+ */
+const SHARE_HOSTS = ['t.me', 'telegram.me', 'telegram.dog'];
+
+function isShareHost(host: string): boolean {
+  return SHARE_HOSTS.some(
+    (candidate) => host === candidate || host.endsWith(`.${candidate}`),
+  );
+}
+
+/**
+ * Translates a Telegram share link into the matching Telegram Web URL.
+ *
+ * `t.me/<username>` and `tg://resolve?domain=<username>` become a hash route on
+ * the selected web client; private invite links keep their `joinchat/` segment.
+ * Anything Vela does not recognise returns `null` so the caller can fall back
+ * to its normal link handling instead of guessing.
+ */
+export function telegramLinkToWebUrl(
+  raw: string,
+  client: WebClient,
+): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  const protocol = url.protocol.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+
+  if (host === 'web.telegram.org') return url.href;
+
+  if (protocol === 'tg:') {
+    if (url.hostname === 'resolve') {
+      const domain = url.searchParams.get('domain');
+      return domain ? `${clientBase(client)}/#${encodeURIComponent(domain)}` : null;
+    }
+    if (url.hostname === 'joinchat') {
+      const hash = url.pathname.replace(/^\/+/, '');
+      return hash ? `${clientBase(client)}/#/joinchat/${hash}` : null;
+    }
+    return null;
+  }
+
+  if (protocol !== 'http:' && protocol !== 'https:') return null;
+  if (!isShareHost(host)) return null;
+
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (!parts.length) return null;
+
+  const [first, second] = parts;
+
+  if (first === 'joinchat' && second) {
+    return `${clientBase(client)}/#/joinchat/${second}`;
+  }
+  if (first.startsWith('+') && first.length > 1) {
+    return `${clientBase(client)}/#/joinchat/${first.slice(1)}`;
+  }
+  if (first === 's' || first === 'share' || first === 'addstickers') {
+    return null;
+  }
+
+  return `${clientBase(client)}/#${encodeURIComponent(first)}`;
+}
+
+/**
+ * Polls Telegram Web's unread counters and reports the total to the native
+ * layer. Selectors that match nothing are simply skipped, so on a client where
+ * the markup differs the pill stays hidden rather than showing a wrong number.
+ */
+export function unreadCountScript(enabled: boolean): string {
+  return `
+(function () {
+  var state = window.__VELA_UNREAD__ || (window.__VELA_UNREAD__ = {});
+
+  // Tearing down first keeps repeated injections from stacking timers and
+  // visibilitychange handlers.
+  if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  if (state.onVisibility) {
+    document.removeEventListener('visibilitychange', state.onVisibility);
+    state.onVisibility = null;
+  }
+
+  if (!${enabled ? 'true' : 'false'}) return true;
+
+  var SELECTORS = '.peer-counter,.chat-counter,.peer-counter-badge,.bubble-counter,.unread-counter,.badge-count';
+  var post = function (payload) {
+    try { window.ReactNativeWebView.postMessage(JSON.stringify(payload)); } catch (e) {}
+  };
+
+  var collect = function () {
+    var total = 0;
+    var nodes;
+    try { nodes = document.querySelectorAll(SELECTORS); } catch (e) { return 0; }
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      if (node.offsetParent === null) continue;
+      var text = (node.textContent || '').trim();
+      var match = /^(\\d{1,4})\\+?$/.exec(text);
+      if (match) total += parseInt(match[1], 10);
+    }
+    return total;
+  };
+
+  var report = function () {
+    if (document.hidden) return;
+    post({ type: 'unread', count: collect() });
+  };
+
+  state.onVisibility = report;
+  document.addEventListener('visibilitychange', report);
+  report();
+  state.timer = setInterval(report, 5000);
+})();
+true;
+`;
 }
 
 export function desktopUserAgent(): string {

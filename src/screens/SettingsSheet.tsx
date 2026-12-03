@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { LogoMark } from '../components/Logo';
 import {
@@ -12,9 +12,16 @@ import {
   TextButton,
   Toggle,
 } from '../components/UI';
+import { useScaledStyles } from '../lib/a11y';
 import { WEB_CLIENTS } from '../lib/telegram';
-import type { Settings } from '../settings';
-import { fonts, type Palette } from '../theme';
+import {
+  CHAT_DENSITIES,
+  LOCK_DELAYS,
+  MOTION_PREFERENCES,
+  TEXT_SCALES,
+  type Settings,
+} from '../settings';
+import { ACCENTS, fonts, type Palette } from '../theme';
 
 type Props = {
   visible: boolean;
@@ -22,14 +29,50 @@ type Props = {
   palette: Palette;
   settings: Settings;
   biometricsAvailable: boolean;
+  diagnosticsCount: number;
   onChange: (patch: Partial<Settings>) => void;
   onToggleBiometrics: (next: boolean) => void;
   onReload: () => void;
   onOpenBrowser: () => void;
   onSignOut: () => void;
   onOpenAbout: () => void;
+  onOpenDiagnostics: () => void;
   version: string;
 };
+
+/** Horizontal swatch picker for the shell + Telegram Web accent. */
+function AccentPicker({
+  palette,
+  value,
+  onChange,
+}: {
+  palette: Palette;
+  value: string;
+  onChange: (hex: string) => void;
+}) {
+  const styles = useScaledStyles(baseStyles);
+
+  return (
+    <View style={styles.swatchRow}>
+      {ACCENTS.map((swatch) => {
+        const active = swatch.hex.toLowerCase() === value.toLowerCase();
+        return (
+          <IconButton
+            key={swatch.id}
+            icon={active ? 'checkmark' : 'ellipse'}
+            accessibilityLabel={`${swatch.label} accent`}
+            onPress={() => onChange(swatch.hex)}
+            palette={palette}
+            size={36}
+            color={active ? '#FFFFFF' : swatch.hex}
+            background={active ? swatch.hex : palette.surfaceAlt}
+            active={active}
+          />
+        );
+      })}
+    </View>
+  );
+}
 
 export function SettingsSheet({
   visible,
@@ -37,14 +80,18 @@ export function SettingsSheet({
   palette,
   settings,
   biometricsAvailable,
+  diagnosticsCount,
   onChange,
   onToggleBiometrics,
   onReload,
   onOpenBrowser,
   onSignOut,
   onOpenAbout,
+  onOpenDiagnostics,
   version,
 }: Props) {
+  const styles = useScaledStyles(baseStyles);
+
   const confirmSignOut = () => {
     Alert.alert(
       'Sign out of this device?',
@@ -62,6 +109,10 @@ export function SettingsSheet({
       ],
     );
   };
+
+  const lockDelayLabel =
+    LOCK_DELAYS.find((option) => option.value === settings.lockDelay)?.label ??
+    '1 min';
 
   return (
     <Sheet visible={visible} onClose={onClose} palette={palette}>
@@ -119,6 +170,59 @@ export function SettingsSheet({
             Vela&apos;s shell only — Telegram keeps its own chat theme.
           </Text>
         </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.segmentBlock}>
+          <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+            ACCENT
+          </Text>
+          <AccentPicker
+            palette={palette}
+            value={settings.accent}
+            onChange={(accent) => onChange({ accent })}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            {settings.velaAccent
+              ? 'Used by the shell and by Telegram Web’s own accents.'
+              : 'Used by the shell only — Telegram keeps its own accent.'}
+          </Text>
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.segmentBlock}>
+          <Segmented
+            palette={palette}
+            value={settings.textScale}
+            onChange={(textScale) => onChange({ textScale })}
+            options={TEXT_SCALES.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            Size of Vela&apos;s own text. Telegram&apos;s chat text has its own
+            control below.
+          </Text>
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.segmentBlock}>
+          <Segmented
+            palette={palette}
+            value={settings.motion}
+            onChange={(motion) => onChange({ motion })}
+            options={MOTION_PREFERENCES.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            System follows your device&apos;s reduce-motion setting.
+          </Text>
+        </View>
       </Group>
 
       <SectionLabel palette={palette}>Telegram Web</SectionLabel>
@@ -137,9 +241,86 @@ export function SettingsSheet({
             {WEB_CLIENTS[settings.client].hint}. Switching reloads the client.
           </Text>
         </View>
-        <View
-          style={[styles.divider, { backgroundColor: palette.border }]}
-        />
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.segmentBlock}>
+          <Segmented
+            palette={palette}
+            value={String(settings.chatFontScale)}
+            onChange={(next) => onChange({ chatFontScale: Number(next) })}
+            options={[
+              { value: '90', label: '90%' },
+              { value: '100', label: '100%' },
+              { value: '110', label: '110%' },
+              { value: '125', label: '125%' },
+            ]}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            Experimental: resizes chat bubbles in Telegram Web. Leave at 100%
+            if anything looks off.
+          </Text>
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.segmentBlock}>
+          <Segmented
+            palette={palette}
+            value={settings.chatDensity}
+            onChange={(chatDensity) => onChange({ chatDensity })}
+            options={CHAT_DENSITIES.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            Compact tightens the line spacing between messages.
+          </Text>
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+        <View style={styles.fieldBlock}>
+          <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+            START PAGE
+          </Text>
+          <TextInput
+            value={settings.startUrl}
+            onChangeText={(startUrl) => onChange({ startUrl })}
+            placeholder="https://web.telegram.org/a/"
+            placeholderTextColor={palette.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            accessibilityLabel="Telegram Web start page"
+            style={[
+              styles.input,
+              {
+                color: palette.text,
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+              },
+            ]}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            {settings.startUrl
+              ? 'Vela opens here instead of the client home — handy for a pinned folder.'
+              : 'Empty means the selected client’s home. Paste a Telegram Web URL to pin it.'}
+          </Text>
+          {settings.startUrl ? (
+            <TextButton
+              label="Use the client home instead"
+              icon="refresh-outline"
+              palette={palette}
+              tone="muted"
+              onPress={() => onChange({ startUrl: '' })}
+            />
+          ) : null}
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
         <Row
           icon="desktop-outline"
           title="Desktop layout"
@@ -150,6 +331,25 @@ export function SettingsSheet({
             <Toggle
               value={settings.desktopMode}
               onChange={(desktopMode) => onChange({ desktopMode })}
+              palette={palette}
+            />
+          }
+        />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
+        <Row
+          icon="tablet-landscape-outline"
+          title="Widen automatically"
+          subtitle="Switch to the desktop layout on tablets and large screens."
+          palette={palette}
+          onPress={() =>
+            onChange({ autoDesktopMode: !settings.autoDesktopMode })
+          }
+          right={
+            <Toggle
+              value={settings.autoDesktopMode}
+              onChange={(autoDesktopMode) => onChange({ autoDesktopMode })}
               palette={palette}
             />
           }
@@ -179,11 +379,53 @@ export function SettingsSheet({
             />
           }
         />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
+        <Row
+          icon="chatbubble-ellipses-outline"
+          title="Unread count"
+          subtitle="Show a badge in the top bar while chats are waiting."
+          palette={palette}
+          onPress={() =>
+            onChange({ showUnreadCount: !settings.showUnreadCount })
+          }
+          right={
+            <Toggle
+              value={settings.showUnreadCount}
+              onChange={(showUnreadCount) => onChange({ showUnreadCount })}
+              palette={palette}
+            />
+          }
+        />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
+        <Row
+          icon="download-outline"
+          title="Save downloads automatically"
+          subtitle="Send files straight to your gallery instead of asking."
+          palette={palette}
+          onPress={() =>
+            onChange({ autoSaveDownloads: !settings.autoSaveDownloads })
+          }
+          right={
+            <Toggle
+              value={settings.autoSaveDownloads}
+              onChange={(autoSaveDownloads) =>
+                onChange({ autoSaveDownloads })
+              }
+              palette={palette}
+            />
+          }
+        />
+      </Group>
+
+      <SectionLabel palette={palette}>Privacy</SectionLabel>
+      <Group palette={palette}>
         <Row
           icon={
-            biometricsAvailable
-              ? 'lock-closed-outline'
-              : 'lock-open-outline'
+            biometricsAvailable ? 'lock-closed-outline' : 'lock-open-outline'
           }
           title="App lock"
           subtitle={
@@ -204,8 +446,27 @@ export function SettingsSheet({
               disabled={!biometricsAvailable}
             />
           }
-          last
         />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
+        <View style={styles.segmentBlock}>
+          <Segmented
+            palette={palette}
+            value={settings.lockDelay}
+            onChange={(lockDelay) => onChange({ lockDelay })}
+            options={LOCK_DELAYS.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))}
+            disabled={!biometricsAvailable}
+          />
+          <Text style={[styles.hint, { color: palette.textMuted }]}>
+            {settings.lockDelay === 'never'
+              ? 'Vela never locks itself. The privacy cover still hides chats in the switcher.'
+              : `Relock after ${lockDelayLabel} away from the app.`}
+          </Text>
+        </View>
       </Group>
 
       <SectionLabel palette={palette}>Session</SectionLabel>
@@ -220,6 +481,9 @@ export function SettingsSheet({
             setTimeout(onReload, 220);
           }}
         />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
         <Row
           icon="open-outline"
           title="Open in browser"
@@ -229,6 +493,26 @@ export function SettingsSheet({
             onClose();
             setTimeout(onOpenBrowser, 220);
           }}
+        />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
+        />
+        <Row
+          icon="bug-outline"
+          title="Diagnostics"
+          subtitle={
+            diagnosticsCount
+              ? `${diagnosticsCount} recorded problem${diagnosticsCount === 1 ? '' : 's'} this session.`
+              : 'Nothing has gone wrong this session.'
+          }
+          palette={palette}
+          onPress={() => {
+            onClose();
+            setTimeout(onOpenDiagnostics, 220);
+          }}
+        />
+        <View
+          style={[styles.divider, { backgroundColor: palette.border }]}
         />
         <Row
           icon="log-out-outline"
@@ -266,7 +550,7 @@ export function SettingsSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -305,6 +589,29 @@ const styles = StyleSheet.create({
   },
   segmentBlock: {
     paddingVertical: 12,
+  },
+  fieldBlock: {
+    paddingVertical: 12,
+    gap: 8,
+  },
+  fieldLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 9.5,
+    letterSpacing: 0.6,
+  },
+  input: {
+    fontFamily: fonts.medium,
+    fontSize: 12.5,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  swatchRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
   },
   hint: {
     fontFamily: fonts.regular,

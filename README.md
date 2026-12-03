@@ -10,21 +10,34 @@ shell.
 
 ## What you get
 
-- **Native shell** — branded top bar, connection status, loading splash, error
-  and offline states, and Android back handling.
+- **Native shell** — branded top bar, connection status, unread badge, loading
+  splash, error and offline states, and Android back handling.
 - **Telegram Web A / K switch** — use the newer Web A client or classic Web K
   from the settings sheet.
 - **Onboarding** — a short, animated welcome screen with an honest explanation
   of how Vela works.
-- **Themes** — System, Light, and Dark for the Vela shell.
-- **App lock** — optional Face ID / fingerprint lock with a privacy cover when
-  the app is backgrounded.
-- **Desktop layout toggle** — wider layout for tablets and large screens.
+- **Themes** — System, Light, and Dark for the Vela shell, plus seven accent
+  colours that also restyle Telegram's own bubbles and links.
+- **Typography and motion** — four shell text sizes, a chat text size for
+  Telegram, compact density, and a reduce-motion setting that follows your
+  device by default.
+- **App lock** — optional Face ID / fingerprint lock with a configurable delay,
+  plus a privacy cover when the app is backgrounded.
+- **Desktop layout** — manual toggle, or widen automatically on tablets and
+  large screens.
+- **Deep links** — `https://t.me/…` and `tg://resolve?domain=…` links open the
+  matching chat inside Vela instead of a browser tab.
+- **Unread count** — Telegram Web's own counters are read in-page and surfaced
+  as a badge in the top bar. No push notifications are involved.
+- **Downloads** — files Telegram Web offers can be saved to your gallery or
+  handed to the share sheet.
 - **External links** — open in a clean in-app browser (or keep them inside
   Telegram Web), with `tg:`, `mailto:`, `tel:` and similar schemes handed to
   the operating system.
 - **Session controls** — reload the web client, open the current page in your
   browser, or clear the local Telegram Web session.
+- **Diagnostics** — a local log of anything that failed this session, with copy
+  and clear. Nothing is uploaded.
 
 ## Run a live preview
 
@@ -79,24 +92,30 @@ Change them in `app.json` before publishing your own build.
 ## Project layout
 
 ```text
-App.tsx                        Root: settings, theme, biometric lock, sheets
+App.tsx                        Root: settings, theme, biometric lock, deep links, sheets
 src/
   components/
     UI.tsx                     Buttons, bottom sheet, rows, toggles, segmented
     Logo.tsx                   SVG paper-plane mark and wordmark
     AuroraBackdrop.tsx         Code-drawn gradient background
   lib/
-    telegram.ts                Web URLs, injected bridge, link routing, sign-out
+    a11y.tsx                   Text scaling + reduce-motion plumbing
+    diagnostics.ts             In-memory ring buffer for swallowed errors
+    downloads.ts               Save Telegram Web files to the gallery
     haptics.ts                 Small haptic helpers
+    telegram.ts                Web URLs, bridge, deep links, unread polling
+    webTheme.ts                Palette + typography injected into Telegram Web
   screens/
     WelcomeScreen.tsx          Animated onboarding
     WebScreen.tsx              WebView shell, top bar, loading/error states
     SettingsSheet.tsx          Settings UI
     AboutSheet.tsx             Transparency and limitations
+    DiagnosticsSheet.tsx       Local problem log
     LockScreens.tsx            Biometric lock overlay + privacy cover
   settings.ts                  Persisted settings schema and defaults
-  theme.ts                     Palettes, fonts, System/Light/Dark resolution
+  theme.ts                     Palettes, accents, System/Light/Dark resolution
 scripts/generate-assets.py     Regenerates icon and splash assets (Pillow)
+tests/logic.test.js            Dependency-free tests for the pure logic
 ```
 
 ## How it works
@@ -119,14 +138,31 @@ session only; your Telegram account is untouched.
 ## Honest limitations
 
 - **No background push notifications.** A WebView cannot reliably receive
-  Telegram pushes while the app is closed. Keep the official Telegram app
-  installed for alerts, or leave Vela open.
+  Telegram pushes while the app is closed. The top-bar unread badge only works
+  while Vela is open — it reads Telegram Web's own counters in-page. Keep the
+  official Telegram app installed for alerts, or leave Vela open.
 - **Web, not native.** Animations, media, calls, voice recording, and file
   uploads depend on Telegram Web and Android/iOS WebView support. Some native
-  Telegram features may be missing or behave differently.
+  Telegram features may be missing or behave differently. Voice messages and
+  camera capture ask the web view for permission; Vela grants it for
+  `web.telegram.org` and falls back to prompting elsewhere.
+- **Chat typography is experimental.** The chat text size and compact density
+  settings inject CSS against Telegram Web's own class names. If a Telegram
+  release renames them the rules match nothing and the page is unchanged — but
+  that also means they can silently stop working. Leave them at their defaults
+  if anything looks wrong.
+- **Deep links are Android-only in practice.** `app.json` registers
+  `https://t.me/*` as an app link, which makes Android offer Vela as a handler
+  for shared links (remove that filter if you would rather not). iOS universal
+  links would need an `apple-app-site-association` file on a domain you control,
+  so on iOS the same links still open in the browser.
+- **Downloads depend on what Telegram Web exposes.** Telegram serves most media
+  through `blob:` URLs, which cannot be fetched over the network; those are
+  reported in Diagnostics rather than failing quietly. Documents arrive through
+  the web view's download channel and work as expected.
 - **Telegram Web's own theme is separate.** Vela's theme styles the native
-  shell. Change the chat area theme inside Telegram's settings if you want them
-  to match.
+  shell, and the accent setting can push into Telegram's own variables. Change
+  the chat area theme inside Telegram's settings if you want them to match.
 - **Store review.** App stores may reject thin website wrappers (for example,
   Apple's guideline 4.2), and the Telegram name/logo is trademarked. Treat this
   as a personal build unless you have the rights and a review strategy.
@@ -141,7 +177,8 @@ npx expo start          # live preview
 npx expo start --tunnel # preview across networks
 npx expo run:android    # local native build
 npx expo-doctor         # dependency / config checks
-npx tsc --noEmit        # typecheck
+npm run typecheck       # tsc --noEmit
+npm test                # pure-logic tests (no test runner needed)
 npx expo lint           # lint
 ```
 

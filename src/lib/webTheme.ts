@@ -1,4 +1,4 @@
-import type { WebClient } from '../settings';
+import type { ChatDensity, WebClient } from '../settings';
 import type { ColorScheme } from '../theme';
 import { A_DARK, A_LIGHT, K_DARK, K_LIGHT } from './webThemeMaps';
 
@@ -8,6 +8,9 @@ export type WebThemeOptions = {
   accent: string;
   syncTheme: boolean;
   velaAccent: boolean;
+  /** Percent, 100 = Telegram's own size. */
+  chatFontScale: number;
+  chatDensity: ChatDensity;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -218,6 +221,36 @@ function declarations(vars: Record<string, string>): string {
     .join('');
 }
 
+/**
+ * Optional typography overrides for the chat area.
+ *
+ * These selectors are Telegram Web's own class names. If a release renames them
+ * the rules simply match nothing and the page is unaffected — which is why this
+ * block stays opt-in and is only emitted once the user changes a setting.
+ */
+function cosmeticsCss(options: WebThemeOptions): string {
+  const scale = options.chatFontScale / 100;
+  const resized = Math.abs(scale - 1) >= 0.005;
+  const compact = options.chatDensity === 'compact';
+  if (!resized && !compact) return '';
+
+  const selectors = '.message-text,.bubble-text,.text-content';
+  const rules: string[] = [];
+
+  if (resized) {
+    // `1em` resolves against the parent, so this scales relative to whatever
+    // size Telegram picked rather than hard-coding pixels.
+    rules.push(
+      `${selectors}{font-size:calc(1em * ${scale.toFixed(2)})!important}`,
+    );
+  }
+  if (compact) {
+    rules.push(`${selectors}{line-height:1.3!important}`);
+  }
+
+  return rules.join('');
+}
+
 export function buildThemeCss(options: WebThemeOptions): string {
   const base =
     options.client === 'k'
@@ -239,12 +272,16 @@ export function buildThemeCss(options: WebThemeOptions): string {
     );
   }
 
-  if (!Object.keys(vars).length) return '';
+  let css = '';
+  if (Object.keys(vars).length) {
+    const colorScheme = options.syncTheme
+      ? `color-scheme:${options.scheme} !important;`
+      : '';
+    css += `:root{${declarations(vars)}${colorScheme}}`;
+  }
 
-  const colorScheme = options.syncTheme
-    ? `color-scheme:${options.scheme} !important;`
-    : '';
-  return `:root{${declarations(vars)}${colorScheme}}`;
+  css += cosmeticsCss(options);
+  return css;
 }
 
 /* -------------------------------------------------------------------------- */

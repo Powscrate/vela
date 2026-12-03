@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useScaledStyles } from '../lib/a11y';
 import { hapticSelect, hapticTap } from '../lib/haptics';
 import { fonts, type Palette } from '../theme';
 
@@ -43,6 +44,7 @@ export function GradientButton({
   disabled = false,
   style,
 }: GradientButtonProps) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <Pressable
       accessibilityRole="button"
@@ -89,6 +91,7 @@ type TextButtonProps = {
   palette: Palette;
   icon?: IoniconName;
   tone?: 'default' | 'muted' | 'danger';
+  disabled?: boolean;
 };
 
 export function TextButton({
@@ -97,9 +100,12 @@ export function TextButton({
   palette,
   icon,
   tone = 'default',
+  disabled = false,
 }: TextButtonProps) {
-  const color =
-    tone === 'danger'
+  const styles = useScaledStyles(baseStyles);
+  const color = disabled
+    ? palette.textMuted
+    : tone === 'danger'
       ? palette.danger
       : tone === 'muted'
         ? palette.textSecondary
@@ -108,13 +114,15 @@ export function TextButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={() => {
         hapticTap();
         onPress();
       }}
       style={({ pressed }) => [
         styles.textButton,
-        { opacity: pressed ? 0.6 : 1 },
+        { opacity: disabled ? 0.4 : pressed ? 0.6 : 1 },
       ]}
     >
       {icon ? <Ionicons name={icon} size={15} color={color} /> : null}
@@ -129,16 +137,27 @@ export function IconButton({
   palette,
   accessibilityLabel,
   size = 36,
+  color,
+  background,
+  active = false,
 }: {
   icon: IoniconName;
   onPress: () => void;
   palette: Palette;
   accessibilityLabel: string;
   size?: number;
+  /** Overrides the glyph colour; defaults to the secondary text colour. */
+  color?: string;
+  /** Overrides the circular background; defaults to the raised surface. */
+  background?: string;
+  /** Draws an accent ring, for the selected item in a picker. */
+  active?: boolean;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected: active }}
       accessibilityLabel={accessibilityLabel}
       onPress={() => {
         hapticTap();
@@ -151,12 +170,18 @@ export function IconButton({
           width: size,
           height: size,
           borderRadius: size * 0.34,
-          backgroundColor: palette.surfaceAlt,
+          backgroundColor: background ?? palette.surfaceAlt,
+          borderWidth: active ? 2 : 0,
+          borderColor: palette.bgElevated,
           opacity: pressed ? 0.65 : 1,
         },
       ]}
     >
-      <Ionicons name={icon} size={size * 0.48} color={palette.textSecondary} />
+      <Ionicons
+        name={icon}
+        size={size * 0.48}
+        color={color ?? palette.textSecondary}
+      />
     </Pressable>
   );
 }
@@ -173,6 +198,7 @@ type SheetProps = {
 };
 
 export function Sheet({ visible, onClose, palette, children }: SheetProps) {
+  const styles = useScaledStyles(baseStyles);
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [mounted, setMounted] = useState(visible);
@@ -272,6 +298,7 @@ export function SectionLabel({
   children: string;
   palette: Palette;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <Text style={[styles.sectionLabel, { color: palette.textMuted }]}>
       {children.toUpperCase()}
@@ -286,6 +313,7 @@ export function Group({
   children: ReactNode;
   palette: Palette;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <View
       style={[
@@ -323,6 +351,7 @@ export function Row({
   last = false,
   disabled = false,
 }: RowProps) {
+  const styles = useScaledStyles(baseStyles);
   const content = (
     <>
       {icon ? (
@@ -424,17 +453,24 @@ export function Segmented<T extends string>({
   value,
   onChange,
   palette,
+  disabled = false,
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
   palette: Palette;
+  disabled?: boolean;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <View
       style={[
         styles.segmented,
-        { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+        {
+          backgroundColor: palette.surfaceAlt,
+          borderColor: palette.border,
+          opacity: disabled ? 0.45 : 1,
+        },
       ]}
     >
       {options.map((option) => {
@@ -443,7 +479,8 @@ export function Segmented<T extends string>({
           <Pressable
             key={option.value}
             accessibilityRole="button"
-            accessibilityState={{ selected: active }}
+            accessibilityState={{ selected: active, disabled }}
+            disabled={disabled}
             onPress={() => {
               if (active) return;
               hapticSelect();
@@ -489,6 +526,7 @@ export function SheetHeader({
   onClose: () => void;
   badge?: ReactNode;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <View style={styles.sheetHeader}>
       <View style={styles.sheetHeaderText}>
@@ -513,7 +551,7 @@ export function SheetHeader({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   primaryButton: {
     height: 58,
     borderRadius: 19,

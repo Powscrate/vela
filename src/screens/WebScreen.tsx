@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNetInfo } from '@react-native-community/netinfo';
+import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   forwardRef,
@@ -21,6 +22,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewProps } from 'react-native-webview';
@@ -34,12 +36,16 @@ import type {
 import { AuroraBackdrop } from '../components/AuroraBackdrop';
 import { LogoMark, Wordmark } from '../components/Logo';
 import { GradientButton, IconButton, TextButton } from '../components/UI';
+import { useReducedMotion, useScaledStyles } from '../lib/a11y';
+import { logError } from '../lib/diagnostics';
+import { saveTelegramFile } from '../lib/downloads';
 import {
   bridgeScript,
   classifyUrl,
   clearSessionScript,
   desktopUserAgent,
   setOpenLinksScript,
+  unreadCountScript,
   webClientUrl,
 } from '../lib/telegram';
 import { webThemeScript } from '../lib/webTheme';
@@ -50,16 +56,22 @@ export type WebScreenHandle = {
   reload: () => void;
   signOut: () => void;
   getUrl: () => string;
+  /** Loads a Telegram Web URL, used for deep links and quick jumps. */
+  navigateTo: (url: string) => void;
 };
 
 type Props = {
   palette: Palette;
   settings: Settings;
+  /** A deep link to open once the web view is up. */
+  initialUrl?: string;
   onOpenSettings: () => void;
   onOpenUrl: (url: string) => void;
 };
 
 type Phase = 'booting' | 'ready' | 'error';
+
+const APP_VERSION = Constants.expoConfig?.version ?? '1.0.0';
 
 /**
  * react-native-webview's class is declared as `Component<WebViewProps & P>`
@@ -72,37 +84,47 @@ const NativeWebView = WebView as unknown as ForwardRefExoticComponent<
 >;
 
 export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
-  { palette, settings, onOpenSettings, onOpenUrl },
+  { palette, settings, initialUrl, onOpenSettings, onOpenUrl },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const netInfo = useNetInfo();
   const webRef = useRef<WebViewInstance>(null);
+  const styles = useScaledStyles(baseStyles);
+  const reducedMotion = useReducedMotion(settings);
+  const isWide = useWindowDimensions().width >= 900;
+  const desktop = settings.desktopMode || (settings.autoDesktopMode && isWide);
 
-  const [phase, setPhase] = useState<Phase>('booting');
+  const [phase, setPhase] = useState<Phase>(() =>
+    Platform.OS === 'web' ? 'ready' : 'booting',
+  );
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [webKey, setWebKey] = useState(0);
-  const [currentUrl, setCurrentUrl] = useState(webClientUrl(settings.client));
+  const [sourceUrl, setSourceUrl] = useState(
+    () => initialUrl || webClientUrl(settings.client, settings.startUrl),
+  );
   const [canGoBack, setCanGoBack] = useState(false);
+  const [currentUrl, setCurrentUrl] = useState(sourceUrl);
+  const [unread, setUnread] = useState<number | null>(null);
 
   const failedRef = useRef(false);
   const fadingRef = useRef(false);
   const firstSettingsRun = useRef(true);
   const [splash] = useState(() => new Animated.Value(1));
-  const [pulse, setPulse] = useState(() => new Animated.Value(0));
+  const [pulse] = useState(() => new Animated.Value(0));
 
   const boot = useCallback(() => {
     failedRef.current = false;
     fadingRef.current = false;
     setError(null);
     setProgress(0);
-    setPhase('booting');
+    setPhase(Platform.OS === 'web' ? 'ready' : 'booting');
     splash.setValue(1);
     setWebKey((key) => key + 1);
   }, [splash]);
 
-  // Remount the web view when the underlying client changes.
+  // Remount the web view when the underlying client or layout changes.
   useEffect(() => {
     if (firstSettingsRun.current) {
       firstSettingsRun.current = false;
@@ -110,7 +132,7 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
     }
     boot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.client, settings.desktopMode]);
+  }, [settings.client, desktop, settings.startUrl]);
 
   // Keep outbound-link behaviour in sync without reloading the page.
   useEffect(() => {
@@ -119,27 +141,31 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
     );
   }, [settings.openLinksExternally]);
 
+  // Start or stop the unread poller when the user toggles it.
+  useEffect(() => {
+    webRef.current?.injectJavaScript(unreadCountScript(settings.showUnreadCount));
+  }, [settings.showUnreadCount]);
+
   useEffect(() => {
     // Only pulse animation during boot phase to avoid white screen flash
-    if (phase === 'booting') {
-      const loop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulse, {
-            toValue: 1,
-            duration: 1500,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulse, {
-            toValue: 0,
-            duration: 1500,
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      loop.start();
-      return () => loop.stop();
-    }
-  }, [phase, pulse]);
+    if (phase !== 'booting' || reducedMotion) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 1500,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 1500,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [phase, pulse, reducedMotion]);
 
   const finishBoot = useCallback(() => {
     if (phase !== 'booting' || fadingRef.current) return;
@@ -162,11 +188,15 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
         accent: palette.accent,
         syncTheme: settings.syncTheme,
         velaAccent: settings.velaAccent,
+        chatFontScale: settings.chatFontScale,
+        chatDensity: settings.chatDensity,
       }),
     );
   }, [
     palette.accent,
     palette.scheme,
+    settings.chatDensity,
+    settings.chatFontScale,
     settings.client,
     settings.syncTheme,
     settings.velaAccent,
@@ -189,9 +219,15 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
         webRef.current?.clearCache(true);
         webRef.current?.injectJavaScript(clearSessionScript(settings.client));
       },
-      getUrl: () => currentUrl,
+      getUrl: () => currentUrl || sourceUrl,
+      navigateTo: (url: string) => {
+        if (!url) return;
+        setSourceUrl(url);
+        setCurrentUrl(url);
+        boot();
+      },
     }),
-    [boot, currentUrl, error, settings.client],
+    [boot, currentUrl, error, settings.client, sourceUrl],
   );
 
   // Android hardware back: first step back through web history, then confirm.
@@ -237,7 +273,10 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
     finishBoot();
     // Telegram may finish applying its saved theme after the page loads.
     applyWebTheme();
-  }, [applyWebTheme, finishBoot]);
+    webRef.current?.injectJavaScript(
+      unreadCountScript(settings.showUnreadCount),
+    );
+  }, [applyWebTheme, finishBoot, settings.showUnreadCount]);
 
   const fail = useCallback((message: string) => {
     failedRef.current = true;
@@ -250,6 +289,7 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
       const { code, description } = event.nativeEvent;
       // -999 / cancelled loads are not real failures.
       if (code === -999 || /cancell?ed/i.test(description ?? '')) return;
+      logError('webview', description ?? `load failed (${code})`);
       fail(description || 'The connection to Telegram was interrupted.');
     },
     [fail],
@@ -297,19 +337,58 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
           type?: string;
           url?: string;
           external?: boolean;
+          count?: number;
         };
         if (payload.type === 'open-url' && payload.url) {
           if (payload.external === false) {
-            Linking.openURL(payload.url).catch(() => {});
+            Linking.openURL(payload.url).catch((error) =>
+              logError('links', error),
+            );
           } else if (settings.openLinksExternally) {
             onOpenUrl(payload.url);
           }
+          return;
+        }
+        if (payload.type === 'unread') {
+          const count = typeof payload.count === 'number' ? payload.count : 0;
+          setUnread(count > 0 ? count : null);
         }
       } catch {
         // Ignore non-Vela messages from the page.
       }
     },
     [onOpenUrl, settings.openLinksExternally],
+  );
+
+  // Telegram Web hands documents over through the download channel; Vela fetches
+  // them and files them in the gallery (or the share sheet as a fallback).
+  const handleFileDownload = useCallback(
+    (event: { nativeEvent: { downloadUrl: string } }) => {
+      const url = event.nativeEvent?.downloadUrl;
+      if (!url) return;
+
+      if (!settings.autoSaveDownloads) {
+        Alert.alert(
+          'Save this file?',
+          'Vela will download it and hand it to your gallery or the share sheet.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            {
+              text: 'Save',
+              onPress: () => {
+                void saveTelegramFile(url).catch((error) =>
+                  logError('downloads', error),
+                );
+              },
+            },
+          ],
+        );
+        return;
+      }
+
+      void saveTelegramFile(url).catch((error) => logError('downloads', error));
+    },
+    [settings.autoSaveDownloads],
   );
 
   const handleOpenWindow = useCallback(
@@ -335,6 +414,8 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
 
   const showProgressBar = phase === 'ready' && progress > 0 && progress < 1;
   const offline = netInfo.isConnected === false;
+  const showUnread = settings.showUnreadCount && unread !== null && unread > 0;
+  const webSupported = Platform.OS !== 'web';
 
   return (
     <View style={[styles.root, { backgroundColor: palette.bg }]}>
@@ -353,6 +434,25 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
           </View>
 
           <View style={styles.topActions}>
+            {showUnread ? (
+              <View
+                accessible
+                accessibilityLabel={`${unread} unread`}
+                style={[
+                  styles.unreadPill,
+                  { backgroundColor: palette.accentSoft },
+                ]}
+              >
+                <Ionicons
+                  name="chatbubble-ellipses-outline"
+                  size={12}
+                  color={palette.accent}
+                />
+                <Text style={[styles.unreadText, { color: palette.accent }]}>
+                  {unread! > 999 ? '999+' : unread}
+                </Text>
+              </View>
+            ) : null}
             <View
               accessible
               accessibilityLabel={offline ? 'Offline' : 'Online'}
@@ -402,59 +502,65 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
       ) : null}
 
       <View style={styles.webWrap}>
-        <NativeWebView
-          key={`${settings.client}-${settings.desktopMode ? 'desktop' : 'mobile'}-${webKey}`}
-          ref={webRef}
-          source={{ uri: webClientUrl(settings.client) }}
-          userAgent={settings.desktopMode ? desktopUserAgent() : undefined}
-          style={{ flex: 1, backgroundColor: palette.bg }}
-          containerStyle={{ backgroundColor: palette.bg }}
-          originWhitelist={['*']}
-          javaScriptEnabled
-          domStorageEnabled
-          sharedCookiesEnabled
-          thirdPartyCookiesEnabled
-          cacheEnabled
-          allowsInlineMediaPlayback
-          allowsFullscreenVideo
-          mediaPlaybackRequiresUserAction={false}
-          allowsLinkPreview={false}
-          allowsBackForwardNavigationGestures={false}
-          setSupportMultipleWindows={false}
-          setBuiltInZoomControls={false}
-          setDisplayZoomControls={false}
-          textZoom={100}
-          overScrollMode="never"
-          bounces={false}
-          contentInsetAdjustmentBehavior="never"
-          pullToRefreshEnabled={true}
-          mixedContentMode="never"
-          applicationNameForUserAgent="Vela/1.0"
-          injectedJavaScriptBeforeContentLoaded={bridgeScript(
-            settings.openLinksExternally,
-          )}
-          onLoadStart={handleLoadStart}
-          onLoadProgress={(event) =>
-            handleProgress(event.nativeEvent.progress)
-          }
-          onLoadEnd={handleLoadEnd}
-          onError={handleError}
-          onHttpError={handleHttpError}
-          onNavigationStateChange={handleNavigation}
-          onMessage={(event) => handleMessage(event.nativeEvent.data)}
-          onShouldStartLoadWithRequest={(event) =>
-            handleShouldStart(event.url, event.isTopFrame)
-          }
-          onOpenWindow={handleOpenWindow}
-          onContentProcessDidTerminate={() => webRef.current?.reload()}
-          onRenderProcessGone={() => {
-            Alert.alert(
-              'Vela restarted the page',
-              'The web view ran out of memory. Your chats are safe.',
-            );
-            boot();
-          }}
-        />
+        {webSupported ? (
+          <NativeWebView
+            key={`${settings.client}-${desktop ? 'desktop' : 'mobile'}-${webKey}-${sourceUrl}`}
+            ref={webRef}
+            source={{ uri: sourceUrl }}
+            userAgent={desktop ? desktopUserAgent() : undefined}
+            style={{ flex: 1, backgroundColor: palette.bg }}
+            containerStyle={{ backgroundColor: palette.bg }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            sharedCookiesEnabled
+            thirdPartyCookiesEnabled
+            cacheEnabled
+            allowsInlineMediaPlayback
+            allowsFullscreenVideo
+            mediaPlaybackRequiresUserAction={false}
+            allowsLinkPreview={false}
+            allowsBackForwardNavigationGestures={false}
+            setSupportMultipleWindows={false}
+            setBuiltInZoomControls={false}
+            setDisplayZoomControls={false}
+            textZoom={100}
+            overScrollMode="never"
+            bounces={false}
+            contentInsetAdjustmentBehavior="never"
+            pullToRefreshEnabled={true}
+            mixedContentMode="never"
+            mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+            applicationNameForUserAgent={`Vela/${APP_VERSION}`}
+            injectedJavaScriptBeforeContentLoaded={bridgeScript(
+              settings.openLinksExternally,
+            )}
+            onLoadStart={handleLoadStart}
+            onLoadProgress={(event) =>
+              handleProgress(event.nativeEvent.progress)
+            }
+            onLoadEnd={handleLoadEnd}
+            onError={handleError}
+            onHttpError={handleHttpError}
+            onNavigationStateChange={handleNavigation}
+            onMessage={(event) => handleMessage(event.nativeEvent.data)}
+            onShouldStartLoadWithRequest={(event) =>
+              handleShouldStart(event.url, event.isTopFrame)
+            }
+            onOpenWindow={handleOpenWindow}
+            onFileDownload={handleFileDownload}
+            onContentProcessDidTerminate={() => webRef.current?.reload()}
+            onRenderProcessGone={() => {
+              Alert.alert(
+                'Vela restarted the page',
+                'The web view ran out of memory. Your chats are safe.',
+              );
+              boot();
+            }}
+          />
+        ) : (
+          <WebPreviewNotice palette={palette} onOpenUrl={onOpenUrl} url={sourceUrl} />
+        )}
 
 
         {showProgressBar ? (
@@ -480,7 +586,7 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
 
       <View style={{ height: insets.bottom, backgroundColor: palette.bg }} />
 
-      {phase === 'booting' ? (
+      {phase === 'booting' && webSupported ? (
         <Animated.View
           style={[
             styles.splash,
@@ -560,6 +666,56 @@ export const WebScreen = forwardRef<WebScreenHandle, Props>(function WebScreen(
 
 /* -------------------------------------------------------------------------- */
 
+/**
+ * `react-native-webview` has no web implementation, so the browser preview would
+ * otherwise render the library's own "does not support this platform" text.
+ * This explains the limitation instead and offers the real client.
+ */
+function WebPreviewNotice({
+  palette,
+  url,
+  onOpenUrl,
+}: {
+  palette: Palette;
+  url: string;
+  onOpenUrl: (url: string) => void;
+}) {
+  const styles = useScaledStyles(baseStyles);
+
+  return (
+    <View style={styles.noticeRoot}>
+      <AuroraBackdrop palette={palette} subtle />
+      <View style={styles.noticeContent}>
+        <View
+          style={[
+            styles.noticeIcon,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Ionicons name="phone-portrait-outline" size={28} color={palette.accent} />
+        </View>
+        <Text style={[styles.noticeTitle, { color: palette.text }]}>
+          Open Vela on a device
+        </Text>
+        <Text style={[styles.noticeCopy, { color: palette.textSecondary }]}>
+          The Telegram web client runs in a native WebView, which a browser
+          cannot provide. Every part of the Vela shell works here — the chats
+          themselves need Expo Go or a build.
+        </Text>
+        <GradientButton
+          label="Open Telegram Web"
+          palette={palette}
+          onPress={() => onOpenUrl(url)}
+          icon="open-outline"
+          style={styles.noticeButton}
+        />
+      </View>
+    </View>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+
 function ErrorOverlay({
   palette,
   message,
@@ -571,6 +727,7 @@ function ErrorOverlay({
   onRetry: () => void;
   onOpenBrowser: () => void;
 }) {
+  const styles = useScaledStyles(baseStyles);
   return (
     <View style={[styles.errorRoot, { backgroundColor: palette.bg }]}>
       <AuroraBackdrop palette={palette} subtle />
@@ -616,7 +773,7 @@ function ErrorOverlay({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   root: {
     flex: 1,
   },
@@ -648,6 +805,19 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 4,
+  },
+  unreadPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 11,
+  },
+  unreadText: {
+    fontFamily: fonts.bold,
+    fontSize: 11,
+    letterSpacing: 0.1,
   },
   offlineBar: {
     flexDirection: 'row',
@@ -787,5 +957,48 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     marginTop: 18,
     opacity: 0.7,
+  },
+  noticeRoot: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noticeContent: {
+    alignItems: 'center',
+    paddingHorizontal: 30,
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+  },
+  noticeIcon: {
+    width: 68,
+    height: 68,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 20,
+  },
+  noticeTitle: {
+    fontFamily: fonts.extrabold,
+    fontSize: 23,
+    letterSpacing: -0.7,
+    textAlign: 'center',
+  },
+  noticeCopy: {
+    fontFamily: fonts.regular,
+    fontSize: 13.5,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 9,
+    maxWidth: 320,
+  },
+  noticeButton: {
+    alignSelf: 'stretch',
+    marginTop: 24,
   },
 });
